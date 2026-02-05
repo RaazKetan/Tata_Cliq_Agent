@@ -269,3 +269,4 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 - [FastAPI](https://fastapi.tiangolo.com/) - Web framework
 - [Google Cloud BigQuery](https://cloud.google.com/bigquery) - Data warehouse
 - [Gemini](https://ai.google.dev/) - AI models
+# tata_cliq
