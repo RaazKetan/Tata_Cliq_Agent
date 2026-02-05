@@ -5,7 +5,7 @@
 
 // Configure this URL after deploying the tata-neu-server to Cloud Run
 // Format: wss://tata-neu-server-<PROJECT_NUMBER>.<REGION>.run.app
-const TATA_NEU_SERVER_URL = 'wss://tata-neu-server-769002985772.us-central1.run.app';
+const TATA_NEU_SERVER_URL = 'ws://0.0.0.0:8080';
 
 class AudioClient {
     constructor(serverUrl = TATA_NEU_SERVER_URL) {
@@ -324,6 +324,24 @@ class AudioClient {
             }));
         }
     }
+    // Send typed text message to server
+sendText(text) {
+    if (!this.isConnected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        console.warn('Cannot send text: not connected');
+        return false;
+    }
+
+    try {
+        this.ws.send(JSON.stringify({
+            type: 'text_input',
+            data: text
+        }));
+        return true;
+    } catch (error) {
+        console.error('Error sending text message:', error);
+        return false;
+    }
+}
 
     // Send video frame to server
     sendVideo(base64Data) {
