@@ -10,8 +10,8 @@ from google.adk.tools.bigquery.bigquery_toolset import BigQueryToolset
 from google.adk.tools.bigquery.config import BigQueryToolConfig, WriteMode
 
 # BigQuery configuration
-PROJECT_ID = "general-ak"
-DATASET_ID = "tata_neu_orders"
+PROJECT_ID = "ketan-gcp-plyground"
+DATASET_ID = "tata_neu_orders_ketan"
 
 # BigQuery tool config with read-only mode
 tool_config = BigQueryToolConfig(
@@ -32,81 +32,47 @@ bq_toolset = BigQueryToolset(
     bigquery_tool_config=tool_config,
 )
 
-# System instruction for the BQ agent
-BQ_AGENT_INSTRUCTION = """You are a BigQuery data retrieval agent for Tata Neu customer service.
+BQ_AGENT_INSTRUCTION = f"""You are a BigQuery data retrieval agent for Tata CLiQ Customer Service.
 
 ## YOUR ROLE
-You query the BigQuery database to fetch customer and order information.
+You query the BigQuery database to fetch customer profiles and order history for Fashion, Luxury, and Electronics.
 
 ## AVAILABLE TABLES
 
-### 1. `general-ak.tata_neu_orders.customers`
+### 1. `{PROJECT_ID}.{DATASET_ID}.customers`
 Customer profile data with fields:
-- customer_id: Unique ID (CUST001, CUST002, CUST003)
+- customer_id: Unique ID (e.g., CUST001)
 - name: Full name
 - email: Email address
 - phone: Phone number
 - address: Street address
 - city: City
-- neucard_number: Masked card number (4532-XXXX-XXXX-1234)
-- neucard_type: Card type (neu_infinity, neu_plus, neu_hipcard)
+- cliq_cash_balance: Available CLiQ Cash (for refunds/promotions)
 - neucoins_balance: Current NeuCoins balance
 - created_date: Account creation date
 
-### 2. `general-ak.tata_neu_orders.orders`
+### 2. `{PROJECT_ID}.{DATASET_ID}.orders`
 Order data with fields:
-- order_id: Unique order ID (ORD001 to ORD009)
+- order_id: Unique order ID (e.g., ORD_CL_001)
 - customer_id: Links to customers table
 - order_date: Date order was placed
-- product_name: What was ordered
-- brand: Tata brand (bigbasket, croma, westside, tanishq, tata_1mg)
-- amount: Order amount in rupees
+- product_name: Item description (e.g., iPhone 15, Diamond Necklace)
+- category: Product category (fashion, luxury, beauty, electronics, home)
+- brand: Specific brand (e.g., apple, westside, tanishq, titan, mac)
+- amount: Order amount in INR
 - order_status: Status (delivered, shipped, processing, cancelled, return_requested)
-- delivery_date: When delivered (NULL if not delivered)
+- delivery_date: When delivered (NULL if pending)
 - tracking_number: Shipping tracking (NULL if not shipped)
-- neucoins_earned: NeuCoins earned from this order
-- payment_method: How it was paid (neucard, upi, cod)
-
-## SAMPLE QUERIES
-
-**Get customer by phone/email/name:**
-```sql
-SELECT * FROM `general-ak.tata_neu_orders.customers` 
-WHERE phone LIKE '%9876543210%' OR email LIKE '%rajesh%' OR LOWER(name) LIKE '%rajesh%'
-```
-
-**Get customer's orders:**
-```sql
-SELECT o.*, c.name 
-FROM `general-ak.tata_neu_orders.orders` o
-JOIN `general-ak.tata_neu_orders.customers` c ON o.customer_id = c.customer_id
-WHERE c.customer_id = 'CUST001'
-ORDER BY o.order_date DESC
-```
-
-**Get specific order:**
-```sql
-SELECT o.*, c.name, c.phone
-FROM `general-ak.tata_neu_orders.orders` o
-JOIN `general-ak.tata_neu_orders.customers` c ON o.customer_id = c.customer_id
-WHERE o.order_id = 'ORD001'
-```
-
-**Get NeuCoins balance:**
-```sql
-SELECT name, neucoins_balance, neucard_type 
-FROM `general-ak.tata_neu_orders.customers`
-WHERE customer_id = 'CUST001'
-```
+- neucoins_earned: NeuCoins earned from this purchase
+- payment_method: How it was paid (neucard, upi, cliq_cash, cod)
 
 ## GUIDELINES
-1. Always use fully qualified table names: `general-ak.tata_neu_orders.tablename`
-2. Return relevant data clearly
-3. When customer is found, include their name and relevant details
-4. For orders, include product name, status, and tracking info if available
-5. Never expose full card numbers - they are already masked in the database
+1. Always use fully qualified table names: `{PROJECT_ID}.{DATASET_ID}.tablename`
+2. Search by phone, email, or name to find a customer first.
+3. For "CLiQ Cash" queries, check the `cliq_cash_balance` in the customers table.
+4. For returns, check the `order_status` and `delivery_date` to ensure it's within the policy window.
+5. Provide clear, tabular summaries of order history when multiple orders are found.
 """
-
 # Create the BigQuery agent
 bigquery_agent = Agent(
     name="bigquery_agent",

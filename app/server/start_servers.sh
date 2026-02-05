@@ -2,7 +2,7 @@
 
 # Start the ADK multimodal server with FastAPI
 echo "Starting ADK multimodal server (FastAPI) on port 8080..."
-python main.py &
+python3 main.py &
 ADK_PID=$!
 
 # Wait a moment to ensure the server starts properly

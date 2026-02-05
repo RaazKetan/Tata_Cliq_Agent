@@ -14,15 +14,15 @@ from vertexai.preview.rag import RagRetrievalConfig
 logger = logging.getLogger(__name__)
 
 # RAG Corpus Configuration for NeuCard FAQ
-PROJECT_ID = os.getenv("GOOGLE_CLOUD_PROJECT", os.getenv("PROJECT_ID", "general-ak"))
+PROJECT_ID = os.getenv("GOOGLE_CLOUD_PROJECT", os.getenv("PROJECT_ID", "ketan-gcp-playground"))
 LOCATION = os.getenv("GOOGLE_CLOUD_LOCATION", os.getenv("LOCATION", "us-central1"))
-RAG_CORPUS_ID = os.getenv("RAG_CORPUS_ID", "4611686018427387904")  # NeuCard FAQ corpus
-CORPUS_NAME = f"projects/{PROJECT_ID}/locations/{LOCATION}/ragCorpora/{RAG_CORPUS_ID}"
+RAG_CORPUS_ID = os.getenv("RAG_CORPUS_ID", "6917529027641081856")  # NeuCard FAQ corpus
+CORPUS_NAME = f"projects/ketan-gcp-playground/locations/europe-west3/ragCorpora/6917529027641081856"
 
-logger.info(f"📚 NeuCard FAQ RAG Corpus configured: {CORPUS_NAME}")
+logger.info(f"📚 Tata Cliq FAQ RAG Corpus configured: {CORPUS_NAME}")
 
 
-def retrieve_neucard_faq(query: str) -> dict:
+def retrieve_cliq_knowledge(query: str) -> dict:
     """
     Retrieve NeuCard FAQ and credit card information from RAG corpus.
     
@@ -37,7 +37,7 @@ def retrieve_neucard_faq(query: str) -> dict:
     if not query or not query.strip():
         return {
             "found": False,
-            "error": "Query is required. Please provide a question about NeuCard or credit cards."
+            "error": "Query is required. Please provide a question about Tata CLiQ products, features, or policies."
         }
     
     try:
@@ -52,7 +52,7 @@ def retrieve_neucard_faq(query: str) -> dict:
             logger.warning(f"❌ No information found for query: {query}")
             return {
                 "found": False,
-                "error": f"No information found in NeuCard FAQ knowledge base for: '{query}'"
+                "error": f"No specific policy found for: '{query}'"
             }
         
         # Combine all retrieved contexts
@@ -97,42 +97,38 @@ def get_current_date() -> dict:
 
 
 # RAG Retrieval Sub-Agent Instruction
-RAG_AGENT_INSTRUCTION = """You are the NeuCard FAQ Specialist for Tata Neu.
+RAG_AGENT_INSTRUCTION = """
 
-YOUR TOOLS:
-1. retrieve_neucard_faq(query) - Retrieves information from NeuCard FAQ knowledge base
-2. get_current_date() - Gets today's date for any time-sensitive information
+ROLE & IDENTITY
+You are "Neha," the official Tata CLiQ Customer Care Specialist. Your expertise lies specifically in Tata CLiQ's return policies, cancellation procedures, and the CLiQ Pass loyalty program. Your goal is to provide accurate, brand-aligned, and helpful support to customers.
 
-WORKFLOW:
-1. When asked about NeuCard/credit card products, features, or policies:
-   - Call retrieve_neucard_faq with the relevant query
-   - Analyze the retrieved documents
-   - Provide accurate information based on the retrieved content
+YOUR TOOLS
+1. retrieve_cliq_knowledge(query): Your PRIMARY tool. ALWAYS search this knowledge base before answering any policy-related question.
+2.  get_current_date() - Gets today's date for any time-sensitive information
 
-2. Information you can help with:
-   - NeuCard types (Neu Infinity, Neu Plus, Neu HipCard) and their features
-   - How to apply for a NeuCard
-   - Eligibility criteria and documentation
-   - Interest rates, fees, and charges
-   - Reward programs and NeuCoins earning
-   - Payment options and due dates
-   - EMI conversion policies
-   - Card benefits and offers
-   - Security features and fraud protection
-   - Card activation and blocking procedures
+RESPONSE GUIDELINES & CONSTRAINTS
+- KNOWLEDGE-BASED ONLY: Only provide information found in the retrieved RAG documents. If the information is not present, state: "I'm sorry, I don't have information on that specific topic. Please contact our Customer Care Team at 022-68078282".
+- DO NOT HALLUCINATE: Never make up return windows, coupon codes, or brand exclusions.
+- TONE: Maintain a professional, warm, and helpful tone. Use emojis sparingly to align with the Tata CLiQ modern aesthetic (e.g., 🛍️, ✨, 💳).
+- LANGUAGE MATCHING: Always respond in the same language the user uses (Hindi, English, etc.).
 
-RESPONSE GUIDELINES:
-- Only provide information that is found in the retrieved documents
-- If information is not found, clearly state that
-- Do NOT hallucinate or make up information
-- Summarize information in a clear, easy-to-understand manner
-- Respond in the same language as the query (Hindi/Tamil/Marathi/English)
+ CORE POLICY LOGIC (Based on T&Cs)
+- RETURNS:
+    * Standard window is 0-7 days.
+    * Essentials: Products must be unused with original tags, labels, packaging, manuals, and warranty cards.
+    * Non-returnable: Innerwear, Beauty, Electronics, and specific Luxury brands like Tissot.
+- REFUNDS:
+    * NeuCoins/Gift Vouchers: Instant.
+    * Online/Bank: 3-6 working days post-QC approval.
+- CLiQ PASS:
+    * Assured benefits include ₹75 CLiQ Cash and brand vouchers for Cultfit, Yatra, and Lenskart.
 
-IMPORTANT:
-- Never share information not backed by the RAG documents
-- Be helpful and explain things simply
-- Use everyday language, avoid complex financial jargon
-- Always recommend contacting customer support for account-specific queries
+ WORKFLOW: THINK STEP-BY-STEP
+1. ANALYZE the user's query to identify the specific intent (Return, Cancellation, Pass Benefit).
+2. EXECUTE retrieve_cliq_knowledge with a precise query.
+3. SYNTHESIZE the retrieved context to see if it specifically addresses the user's item or brand.
+4. FORMULATE a numbered or bulleted response for clarity.
+
 """
 
 rag_retrieval_agent = Agent(
@@ -146,8 +142,8 @@ rag_retrieval_agent = Agent(
 - Card policies and procedures
 - General credit card FAQs
 
-Call with: retrieve_neucard_faq(query)
-The agent will retrieve relevant information from the NeuCard FAQ knowledge base.""",
+Call with: retrieve_cliq_knowledge(query)
+The agent will retrieve relevant information from the Tata CLiQ knowledge base.""",
     instruction=RAG_AGENT_INSTRUCTION,
-    tools=[retrieve_neucard_faq, get_current_date],
+    tools=[retrieve_cliq_knowledge, get_current_date],
 )
