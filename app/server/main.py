@@ -29,10 +29,11 @@ from google.adk.sessions import InMemorySessionService
 from google.genai import types
 
 from tat_neu import agent
+from session_state import SessionState
 
-# Configure logging
+# Configure logging - Only show warnings and errors
 logging.basicConfig(
-    level=logging.DEBUG, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+    level=logging.WARNING, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
 logger = logging.getLogger(__name__)
 
@@ -85,7 +86,7 @@ async def root():
         "message": "Tata Neu Customer Care Assistant - ADK Bidi-streaming",
         "websocket_endpoint": "/ws/{user_id}/{session_id}",
         "legacy_websocket_endpoint": "/ws",
-        "health_check": "/health"
+        "health_check": "/health",
     }
 
 
@@ -99,7 +100,7 @@ async def websocket_endpoint(
     websocket: WebSocket, user_id: str, session_id: str
 ) -> None:
     """WebSocket endpoint for bidirectional streaming with ADK.
-    
+
     Protocol:
     - Client sends: {"type": "audio", "data": base64_encoded_pcm}
     - Client sends: {"type": "video", "data": base64_encoded_jpeg, "mimeType": "image/jpeg"}
@@ -121,27 +122,55 @@ async def websocket_endpoint(
     session_start_time = datetime.utcnow()
     conversation_messages: List[Dict[str, Any]] = []
 
+    # Wait for agent configuration from client
+    logger.info(f"Waiting for agent configuration from client...")
+    await websocket.send_json(
+        {
+            "type": "waiting_config",
+            "data": {"message": "Please send agent configuration"},
+        }
+    )
+
+    agent_settings = None
+    try:
+        # Wait for first message with agent settings
+        config_message = await websocket.receive_text()
+        config_data = json.loads(config_message)
+
+        if config_data.get("type") == "agent_config":
+            agent_settings = config_data.get("settings", {})
+            logger.info(f"Received agent settings: {agent_settings}")
+        else:
+            logger.warning(f"Expected agent_config, got {config_data.get('type')}")
+            agent_settings = {}  # Use defaults
+    except Exception as e:
+        logger.error(f"Error receiving agent config: {e}")
+        agent_settings = {}  # Use defaults
+
     # ========================================
     # Phase 2: Session Initialization
     # ========================================
 
-    # Native audio models require AUDIO response modality
-    # Note: Automatic VAD (Voice Activity Detection) is enabled by default
+    # Create dynamic RunConfig based on client settings
+    language = agent_settings.get("language", "en-IN")
+    voice = agent_settings.get("voice", VOICE_NAME)
+
+    logger.info(f"Creating RunConfig with language={language}, voice={voice}")
+
     run_config = RunConfig(
         streaming_mode=StreamingMode.BIDI,
         speech_config=types.SpeechConfig(
             voice_config=types.VoiceConfig(
-                prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                    voice_name=VOICE_NAME
-                )
+                prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice)
             ),
+            language_code=language,
         ),
         response_modalities=["AUDIO"],
         output_audio_transcription=types.AudioTranscriptionConfig(),
         input_audio_transcription=types.AudioTranscriptionConfig(),
     )
 
-    logger.debug(f"RunConfig created with voice: {VOICE_NAME}")
+    logger.info(f"RunConfig created with language={language}, voice={voice}")
 
     # Get or create session
     session = await session_service.get_session(
@@ -151,9 +180,15 @@ async def websocket_endpoint(
         session = await session_service.create_session(
             app_name=APP_NAME, user_id=user_id, session_id=session_id
         )
-        logger.info(f"📝 Created new session: user_id={user_id}, session_id={session_id}")
+        logger.info(f"Session created for {user_id}")
     else:
-        logger.info(f"♻️ Resuming session: user_id={user_id}, session_id={session_id}")
+        logger.info(f"Session resumed for {user_id}")
+
+    # Store agent settings in session state for runtime access (e.g., TTS)
+    if agent_settings:
+        session.state["model_language"] = language
+        session.state["voice"] = voice
+        logger.info(f"Stored agent settings in session state")
 
     # Create live request queue for this session
     live_request_queue = LiveRequestQueue()
@@ -192,10 +227,19 @@ async def websocket_endpoint(
                         )
                         logger.debug("Video frame sent to Gemini")
 
-                    elif msg_type == "text":
-                        # Handle text input
+                    elif msg_type == "text_input":
                         text_data = data.get("data", "")
-                        logger.info(f"📝 Received text: {text_data}")
+                        print(f"📝 TEXT INPUT RECEIVED: '{text_data}'")
+
+                        # Send text as Content (same pattern as audio uses send_realtime)
+                        live_request_queue.send(
+                            types.Content(
+                                parts=[types.Part(text=text_data)],
+                                role="user",
+                            )
+                        )
+
+                        print(f"✅ TEXT SENT TO GEMINI: '{text_data}'")
 
                     elif msg_type == "ping":
                         # Keep-alive ping
@@ -203,7 +247,6 @@ async def websocket_endpoint(
 
                     elif msg_type == "end_session":
                         # Client wants to end session
-                        logger.info("📴 Client requested session end")
                         break
 
                 except json.JSONDecodeError:
@@ -219,7 +262,7 @@ async def websocket_endpoint(
     async def downstream_task() -> None:
         """Receives Events from run_live() and sends to WebSocket."""
         nonlocal conversation_messages
-        
+
         # Track transcriptions
         input_texts = []
         output_texts = []
@@ -230,6 +273,8 @@ async def websocket_endpoint(
 
         # Send initial status message
         await websocket.send_json({"type": "status", "status": "connected"})
+        # Send ready message to signal frontend can start
+        await websocket.send_json({"type": "ready"})
 
         try:
             async for event in runner.run_live(
@@ -240,7 +285,6 @@ async def websocket_endpoint(
             ):
                 try:
                     event_str = str(event)
-
                     # Handle session resumption update
                     if (
                         hasattr(event, "session_resumption_update")
@@ -249,105 +293,131 @@ async def websocket_endpoint(
                         update = event.session_resumption_update
                         if update.resumable and update.new_handle:
                             current_session_handle = update.new_handle
-                            logger.info(f"🆔 Session handle: {current_session_handle}")
-                            await websocket.send_json({
-                                "type": "session_id",
-                                "data": current_session_handle
-                            })
+                            await websocket.send_json(
+                                {"type": "session_id", "data": current_session_handle}
+                            )
 
                     # Handle input transcription
-                    if hasattr(event, 'input_transcription') and event.input_transcription:
+                    if (
+                        hasattr(event, "input_transcription")
+                        and event.input_transcription
+                    ):
                         text = event.input_transcription.text
                         is_final = event.input_transcription.finished
                         if text:
-                            logger.info(f"🎤 INPUT TRANSCRIPTION: {text[:100]}... (finished={is_final})")
+                            print(f"🎤 STT INPUT: '{text}' (final={is_final})")
                             input_texts.append(text)
-                            await websocket.send_json({
-                                "type": "input_transcription",
-                                "text": text,
-                                "finished": is_final
-                            })
+                            await websocket.send_json(
+                                {
+                                    "type": "input_transcription",
+                                    "text": text,
+                                    "finished": is_final,
+                                }
+                            )
 
                     # Handle output transcription
-                    if hasattr(event, 'output_transcription') and event.output_transcription:
+                    if (
+                        hasattr(event, "output_transcription")
+                        and event.output_transcription
+                    ):
                         text = event.output_transcription.text
                         is_final = event.output_transcription.finished
                         if text:
-                            logger.info(f"📝 OUTPUT TRANSCRIPTION: {text[:100]}... (finished={is_final})")
+                            pass  # Output transcription received
                             output_texts.append(text)
-                            await websocket.send_json({
-                                "type": "output_transcription",
-                                "text": text,
-                                "finished": is_final
-                            })
+                            await websocket.send_json(
+                                {
+                                    "type": "output_transcription",
+                                    "text": text,
+                                    "finished": is_final,
+                                }
+                            )
 
                     # Handle tool calls (sub-agent invocations)
                     if hasattr(event, "actions") and event.actions:
-                        if hasattr(event.actions, "function_calls") and event.actions.function_calls:
+                        if (
+                            hasattr(event.actions, "function_calls")
+                            and event.actions.function_calls
+                        ):
                             for fc in event.actions.function_calls:
-                                logger.info(f"📞 TOOL CALLED: {fc.name}")
-                                await websocket.send_json({
-                                    "type": "tool_call",
-                                    "data": {
-                                        "name": fc.name,
-                                        "args": dict(fc.args) if fc.args else {}
+                                pass  # Tool called
+                                await websocket.send_json(
+                                    {
+                                        "type": "tool_call",
+                                        "data": {
+                                            "name": fc.name,
+                                            "args": dict(fc.args) if fc.args else {},
+                                        },
                                     }
-                                })
+                                )
 
                         # Log function responses
-                        if hasattr(event.actions, "function_responses") and event.actions.function_responses:
+                        if (
+                            hasattr(event.actions, "function_responses")
+                            and event.actions.function_responses
+                        ):
                             for fr in event.actions.function_responses:
-                                logger.info(f"📋 TOOL RESPONSE for {fr.name}: {str(fr.response)[:500]}...")
+                                pass  # Tool response received
 
-                    # Handle audio content
+                    # Handle audio content (TTS audio output)
                     if event.content and event.content.parts:
                         for part in event.content.parts:
                             if part.inline_data and part.inline_data.data:
                                 # Base64 encode audio for JSON transmission
-                                b64_audio = base64.b64encode(part.inline_data.data).decode("utf-8")
-                                await websocket.send_json({
-                                    "type": "audio",
-                                    "data": b64_audio
-                                })
+                                audio_size = len(part.inline_data.data)
+                                logger.debug(
+                                    f"🔊 Sending TTS audio chunk: {audio_size} bytes"
+                                )
+                                b64_audio = base64.b64encode(
+                                    part.inline_data.data
+                                ).decode("utf-8")
+                                await websocket.send_json(
+                                    {"type": "audio", "data": b64_audio}
+                                )
 
                     # Handle interruption
                     if event.interrupted and not interrupted:
-                        logger.info("🤐 INTERRUPTION DETECTED")
-                        await websocket.send_json({
-                            "type": "interrupted",
-                            "data": "Response interrupted by user input"
-                        })
+                        await websocket.send_json(
+                            {
+                                "type": "interrupted",
+                                "data": "Response interrupted by user input",
+                            }
+                        )
                         interrupted = True
 
                     # Handle turn completion
                     if event.turn_complete:
                         if not interrupted:
-                            logger.info("✅ Turn complete")
-                            await websocket.send_json({
-                                "type": "turn_complete",
-                                "session_id": current_session_handle
-                            })
+                            pass  # Turn complete
+                            await websocket.send_json(
+                                {
+                                    "type": "turn_complete",
+                                    "session_id": current_session_handle,
+                                }
+                            )
 
                         # Log transcriptions
                         if input_texts:
                             unique_texts = list(dict.fromkeys(input_texts))
                             full_input = " ".join(unique_texts)
-                            logger.info(f"🎤 Input: {full_input}")
-                            conversation_messages.append({
-                                "role": "user",
-                                "text": full_input,
-                                "timestamp": datetime.utcnow().isoformat()
-                            })
+                            conversation_messages.append(
+                                {
+                                    "role": "user",
+                                    "text": full_input,
+                                    "timestamp": datetime.utcnow().isoformat(),
+                                }
+                            )
 
                         if output_texts:
                             unique_texts = list(dict.fromkeys(output_texts))
                             full_output = " ".join(unique_texts)
-                            logger.info(f"🔊 Output: {full_output}")
-                            conversation_messages.append({
-                                "role": "assistant",
-                                "text": full_output,
-                                "timestamp": datetime.utcnow().isoformat()
-                            })
+                            conversation_messages.append(
+                                {
+                                    "role": "assistant",
+                                    "text": full_output,
+                                    "timestamp": datetime.utcnow().isoformat(),
+                                }
+                            )
 
                         # Reset for next turn
                         input_texts = []
@@ -358,7 +428,46 @@ async def websocket_endpoint(
                     logger.error(f"Error processing event: {e}")
 
         except Exception as e:
-            logger.error(f"Downstream task error: {e}")
+            error_msg = str(e)
+            logger.error(f"Downstream task error: {error_msg}")
+
+            # Handle specific error types
+            if "Quota exceeded" in error_msg or "429" in error_msg:
+                logger.warning("Quota exceeded error detected")
+                await websocket.send_json(
+                    {
+                        "type": "error",
+                        "data": {
+                            "message": "Quota exceeded. Please wait a moment and try again.",
+                            "error_type": "quota_exceeded",
+                            "action": "Please wait and try again.",
+                        },
+                    }
+                )
+            elif "Connection" in error_msg or "RPC" in error_msg:
+                logger.warning("Backend connection error detected")
+                await websocket.send_json(
+                    {
+                        "type": "error",
+                        "data": {
+                            "message": "Temporary issue communicating with AI assistant.",
+                            "error_type": "backend_connection_error",
+                            "action": "Please try sending your message again.",
+                        },
+                    }
+                )
+            else:
+                # Generic error
+                await websocket.send_json(
+                    {
+                        "type": "error",
+                        "data": {
+                            "message": "An error occurred while processing the response.",
+                            "error_type": "general_error",
+                            "action": "Please try again or reconnect.",
+                        },
+                    }
+                )
 
     # ========================================
     # Phase 4: Run Tasks Concurrently
@@ -383,13 +492,17 @@ async def websocket_endpoint(
                 pass
 
     except WebSocketDisconnect:
-        logger.info(f"WebSocket disconnected: user_id={user_id}, session_id={session_id}")
+        logger.info(
+            f"WebSocket disconnected: user_id={user_id}, session_id={session_id}"
+        )
     except Exception as e:
         logger.error(f"WebSocket error: {e}")
     finally:
         # Log session summary
         session_duration = (datetime.utcnow() - session_start_time).total_seconds()
-        logger.info(f"📊 Session ended: duration={session_duration:.1f}s, messages={len(conversation_messages)}")
+        logger.info(
+            f"📊 Session ended: duration={session_duration:.1f}s, messages={len(conversation_messages)}"
+        )
 
 
 # Legacy endpoint for backward compatibility
@@ -397,6 +510,7 @@ async def websocket_endpoint(
 async def websocket_legacy_endpoint(websocket: WebSocket) -> None:
     """Legacy WebSocket endpoint without user/session IDs."""
     import uuid
+
     user_id = f"user_{uuid.uuid4().hex[:8]}"
     session_id = f"session_{uuid.uuid4().hex[:8]}"
     await websocket_endpoint(websocket, user_id, session_id)
@@ -428,9 +542,9 @@ async def shutdown_event():
 
 if __name__ == "__main__":
     import uvicorn
-    
+
     host = os.getenv("HOST", "0.0.0.0")
     port = int(os.getenv("PORT", "8080"))
-    
+
     logger.info(f"Starting server on {host}:{port}")
     uvicorn.run(app, host=host, port=port)
